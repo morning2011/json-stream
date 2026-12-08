@@ -218,6 +218,10 @@ class StreamingJSONObject(StreamingJSONBase):
 
     def _load_item(self):
         stream = self._stream
+        expect_key = getattr(stream, 'expect_key', None)
+        if expect_key is not None:
+            # object keys are always plain strings, even in strings-as-files mode
+            expect_key()
         token_type, k = next(stream)
         if self._first:
             if token_type == OPERATOR and k == '}':

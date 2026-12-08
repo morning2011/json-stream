@@ -34,6 +34,7 @@ data = json_stream.load(f)
 Features:
 * stream all JSON data types (objects, lists and simple types)
 * stream nested data
+* stream long string values as file-like objects (see [streaming strings](#streaming-strings))
 * simple pythonic `list`-like/`dict`-like interface
 * stream truncated or malformed JSON data (up to the first error)
 * [native code parsing speedups](#rust-tokenizer) for most common platforms 
@@ -196,6 +197,63 @@ print(data["b"])  # prints 2
 # we have now moved past all the data in the transient list
 print(x[0])  # will raise exception
 ```
+
+### <a id="streaming-strings"></a> Streaming long string values
+
+Even when the outer JSON is read incrementally, a single string value is
+normally decoded into one Python `str`, so a very long string still occupies
+its full size in memory. Pass `strings_as_files=True` to receive string
+values as file-like objects instead, and read their decoded contents in
+bounded-size chunks:
+
+```python
+import json_stream
+
+# JSON: {"id": 1, "blob": "<a very long string>", "tail": true}
+data = json_stream.load(f, strings_as_files=True)
+
+blob = data["blob"]          # a readable text stream (io.TextIOBase)
+while True:
+    chunk = blob.read(65536)  # decoded characters, in small pieces
+    if not chunk:
+        break
+    ...  # process the chunk
+```
+
+The stream yields exactly the characters a full `json.load()` would produce:
+all JSON escape sequences (`\n`, `\"`, `\uXXXX`, UTF-16 surrogate pairs, …)
+are decoded transparently, and splitting the underlying bytes at any boundary
+— network packets, arbitrary chunk sizes, even a byte in the middle of a
+multi-byte UTF-8 character or an escape sequence — never changes the decoded
+output.
+
+You can use the usual file-like methods:
+
+```python
+text = blob.read()       # read the whole string (if you really want to)
+part = blob.read(4096)   # read up to 4096 decoded characters
+for line in blob:        # iterate lines
+    ...
+```
+
+Object keys are always returned as ordinary strings regardless of this
+option; only string *values* become streams. Nested string values (inside
+objects or lists) are streamed too.
+
+If you move on to a later field before finishing a streamed string, the
+remainder is drained automatically, so subsequent fields stay accessible:
+
+```python
+data = json_stream.load(f, strings_as_files=True)
+_ = data["blob"].read(1024)  # only the first part is needed
+print(data["tail"])          # works: the rest of "blob" was skipped for you
+```
+
+The feature works with the default installation: when the Rust tokenizer is in
+use it transparently falls back to the pure-Python chunked tokenizer for that
+parse, since string streaming is not implemented in Rust. Memory use stays
+bounded by the read buffer rather than the string length, so strings far
+larger than available memory can be processed.
 
 ### <a id="visitor"></a>visitor pattern
 
@@ -760,7 +818,6 @@ allows the data to be written as it is produced.
 
 # Future improvements
 
-* Allow long strings in the JSON to be read as streams themselves
 * Allow transient mode on seekable streams to seek to data earlier in
 the stream instead of raising a `TransientAccessException`
 * A more efficient tokenizer?

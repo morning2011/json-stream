@@ -7,6 +7,8 @@ import io
 import unicodedata
 from typing import Iterator, Optional, Tuple, Union
 
+from json_stream.strings import JsonStringReader
+
 SURROGATE = 'Cs'
 
 
@@ -454,5 +456,155 @@ class Tokenizer(Iterator[Token]):
         return self
 
 
+class _StringBodyStream:
+    """Adapts a tokenizer's underlying text stream for a JsonStringReader."""
+
+    def __init__(self, tokenizer: 'BufferedTokenizer'):
+        self._tokenizer = tokenizer
+
+    def read(self, size=-1) -> str:
+        return self._tokenizer.stream.read(size)
+
+
+class BufferedTokenizer(Tokenizer):
+    """
+    A tokenizer that reads its input in chunks rather than one character at a
+    time.
+
+    Chunked reading keeps memory bounded for very long string values: a string
+    is decoded by a :class:`~json_stream.strings.JsonStringReader` which scans
+    whole chunks at a time instead of buffering every character.
+
+    When ``strings_as_files`` is true, string tokens are yielded as
+    :class:`~json_stream.strings.JsonStringReader` file-like objects instead of
+    complete ``str`` values, so arbitrarily long strings can be consumed
+    incrementally. A string that has not been fully read is drained
+    automatically when the next token is requested, leaving the parser
+    positioned correctly for subsequent fields.
+    """
+
+    def __init__(self, stream, strings_as_files=False, buffering=io.DEFAULT_BUFFER_SIZE):
+        super().__init__(stream)
+        self.strings_as_files = strings_as_files
+        if not isinstance(buffering, int) or buffering <= 0:
+            buffering = io.DEFAULT_BUFFER_SIZE
+        self.chunk_size = buffering
+        self._buffer = ''
+        self._string_reader: Optional[JsonStringReader] = None
+        # object keys are always returned as plain str; only values are streamed
+        self._expect_key = False
+
+    def _fill(self) -> None:
+        if not self._buffer:
+            self._buffer = self.stream.read(self.chunk_size)
+
+    def _next_char(self) -> str:
+        self._fill()
+        if not self._buffer:
+            return SpecialChar.EOF
+        char, self._buffer = self._buffer[0], self._buffer[1:]
+        self.index += 1
+        return char
+
+    def _unread(self, char: str) -> None:
+        self._buffer = char + self._buffer
+        self.index -= 1
+
+    def expect_key(self) -> None:
+        """Mark that the next string token is an object key, not a value.
+
+        Keys are always decoded to plain ``str`` even in strings-as-files mode.
+        """
+        self._expect_key = True
+
+    def __next__(self) -> Token:
+        if not self._text_stream:
+            self.stream = _ensure_text(self.stream)
+            self._text_stream = True
+        # finish off any streamed string before moving to the next token, so
+        # later fields remain reachable even if the caller stopped reading it
+        if self._string_reader is not None:
+            self._close_string_reader(self._string_reader)
+            self._string_reader = None
+
+        char = self._next_char()
+        while char.isspace():
+            char = self._next_char()
+        if char == SpecialChar.EOF:
+            raise StopIteration()
+        if char in "{}[]:,":
+            return TokenType.OPERATOR, char
+        if char == '"':
+            return self._read_string()
+        if char in "tfn":
+            return self._read_literal(char)
+        return self._read_number(char)
+
+    def _read_string(self) -> Token:
+        # hand any read-ahead chars to the reader; chars past the closing
+        # quote come back in reader.buffer and rejoin the tokenizer buffer
+        reader = JsonStringReader(_StringBodyStream(self), self._buffer)
+        self._buffer = ''
+        is_key = self._expect_key
+        self._expect_key = False
+        if self.strings_as_files and not is_key:
+            self._string_reader = reader
+            return TokenType.STRING, reader
+        value = reader.read()
+        self._buffer = reader.buffer
+        return TokenType.STRING, value
+
+    def _close_string_reader(self, reader: JsonStringReader) -> None:
+        if not reader.end_of_string:
+            # discard the remainder without ever holding it all at once
+            while reader.read(io.DEFAULT_BUFFER_SIZE):
+                pass
+        self._buffer = reader.buffer + self._buffer
+
+    def _read_literal(self, first: str) -> Token:
+        for word, token in (
+            ('true', (TokenType.BOOLEAN, True)),
+            ('false', (TokenType.BOOLEAN, False)),
+            ('null', (TokenType.NULL, None)),
+        ):
+            if first == word[0]:
+                chars = first
+                for expected in word[1:]:
+                    char = self._next_char()
+                    chars += char
+                    if char != expected:
+                        raise ValueError(f"Invalid JSON literal: {chars} at index {self.index}")
+                return token
+        raise ValueError(f"Invalid JSON character: {first} at index {self.index}")
+
+    def _read_number(self, first: str) -> Token:
+        chars = [first]
+        char = self._next_char()
+        while not (char.isspace() or char in "{}[]:," or char == SpecialChar.EOF):
+            chars.append(char)
+            char = self._next_char()
+        if char != SpecialChar.EOF:
+            self._unread(char)
+        text = ''.join(chars)
+        try:
+            if any(mark in text for mark in '.eE'):
+                return TokenType.NUMBER, float(text)
+            return TokenType.NUMBER, int(text)
+        except ValueError:
+            raise ValueError(f"Invalid number: {text} at index {self.index}")
+
+
 def tokenize(stream) -> Iterator[Token]:
     return Tokenizer(stream)
+
+
+def tokenize_streaming_strings(stream, *, buffering=io.DEFAULT_BUFFER_SIZE) -> Iterator[Token]:
+    """
+    Tokenize a stream while yielding string values as
+    :class:`~json_stream.strings.JsonStringReader` file-like objects.
+
+    Only used when callers explicitly request streaming string values; the
+    regular :func:`tokenize` tokenizer (or the Rust tokenizer) is unchanged
+    for normal parsing.
+    """
+    return BufferedTokenizer(stream, strings_as_files=True, buffering=buffering)

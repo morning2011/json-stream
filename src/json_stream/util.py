@@ -1,6 +1,7 @@
 from collections import deque
 
 from json_stream.base import StreamingJSONList, StreamingJSONObject
+from json_stream.strings import JsonStringReader
 
 
 class Context:
@@ -16,6 +17,9 @@ def to_standard_types(x):
     elif isinstance(x, StreamingJSONObject):
         in_stack.append((Context.DICT, iter(x.items())))
         output = {}
+    elif isinstance(x, JsonStringReader):
+        # materialise a streamed string value as a normal str
+        return x.read()
     else:
         return x
     out_stack.append(output)
@@ -34,6 +38,8 @@ def to_standard_types(x):
                     out_stack[-1].append(out_dict)
                     out_stack.append(out_dict)
                     in_stack.append((Context.DICT, iter(in_elem.items())))
+                elif isinstance(in_elem, JsonStringReader):
+                    out_stack[-1].append(in_elem.read())
                 else:
                     out_stack[-1].append(in_elem)
             elif in_context == Context.DICT:
@@ -48,6 +54,8 @@ def to_standard_types(x):
                     out_stack[-1][in_key] = out_dict
                     out_stack.append(out_dict)
                     in_stack.append((Context.DICT, iter(in_value.items())))
+                elif isinstance(in_value, JsonStringReader):
+                    out_stack[-1][in_key] = in_value.read()
                 else:
                     out_stack[-1][in_key] = in_value
         except StopIteration:

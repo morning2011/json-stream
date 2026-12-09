@@ -105,3 +105,10 @@ class TestLoad(TestCase):
         self.assertEqual(len(visits), len(items))
         self.assertEqual(visits[0], [('a' * io.DEFAULT_BUFFER_SIZE, ('a',))])
         self.assertEqual(visits[1], [('b' * io.DEFAULT_BUFFER_SIZE, ('b',))])
+
+    def test_load_many_record_separated(self):
+        items = [{"a": 1}, {"b": 2}]
+        data = "".join("\x1e" + json.dumps(i) + "\n" for i in items)
+        response = self._create_mock_response(data=data)
+        got = [to_standard_types(item) for item in load_many(response, record_separator=True)]
+        self.assertListEqual(got, items)

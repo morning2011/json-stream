@@ -237,6 +237,7 @@ Sometimes JSON data arrives as a sequence of top‑level JSON texts rather than 
 These functions are useful for common streaming formats:
 - NDJSON (Newline-Delimited JSON, also known as JSON Lines, content-type often application/x-ndjson): one JSON value per line, separated by a single "\n".
 - Concatenated or sequential JSON documents: complete JSON texts written back-to-back without delimiters.
+- Record-separated JSON sequences (RFC 7464, `application/json-seq`): see [below](#record-separated).
 
 Note about concatenated JSON without explicit delimiters:
 
@@ -286,6 +287,55 @@ for _ in json_stream.visit_many(open("events.ndjson", "rb"), visitor):
     # loop advances one top-level JSON text at a time
     pass
 ```
+
+### <a id="record-separated"></a> Record-separated JSON: `record_separator=True`
+
+The [JSON Text Sequence format (RFC 7464)](https://datatracker.ietf.org/doc/html/rfc7464),
+also known as `application/json-seq`, delimits each top-level JSON text with an
+ASCII record separator character (`0x1E`):
+
+```
+<RS>{"id": 1}<LF><RS>{"id": 2}<LF><RS>{"id": 3}<LF>
+```
+
+Pass `record_separator=True` to `load()`, `load_many()` or `visit_many()` (and to
+their `requests`/`httpx` equivalents) to read this format:
+
+```python
+import json_stream
+
+with open("events.json-seq", "rb") as f:
+    for item in json_stream.load_many(f, record_separator=True):
+        handle(item)
+```
+
+Because the separator marks exactly where each record ends, records are parsed
+independently:
+
+- **A damaged record never affects the others.** A record that is truncated,
+  corrupt, or contains more than one JSON value is skipped, and parsing continues
+  with the next record.
+- **Both tokenizers agree.** The separator is handled above the tokenizer, so the
+  Rust tokenizer and the pure python fallback see exactly one complete JSON text
+  per record and produce identical results.
+- **Arbitrary chunk boundaries are fine.** Records are delivered as soon as their
+  terminating separator arrives, however the input is split into chunks.
+- **Memory is bounded by the largest record,** not by the length of the sequence,
+  so a sequence of many large records can be read in constant memory.
+
+Each yielded record is fully parsed before it is returned: arrays and objects
+are returned as [persistent](#persistent-mode) streaming objects whose contents
+are all readable (and re-readable), while primitives are returned as-is. No
+`persistent=` argument is needed.
+
+Use a different delimiter character with `record_separator="|"` (or an integer
+codepoint, or a single byte). Any data before the first separator (for example an
+RFC 7464 preamble) is ignored. As the format requires, a separator must not
+appear inside a record; the default `0x1E` never occurs in valid JSON text, so
+this only matters if you choose a delimiter that could also appear in a string.
+Without `record_separator`, input is parsed as ordinary concatenated JSON texts
+as described above, and a stream that contains record separators is not readable
+because they are not valid JSON whitespace.
 
 ### <a id="urls"></a> Stream a URL
 

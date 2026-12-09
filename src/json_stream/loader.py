@@ -1,16 +1,37 @@
 from json_stream.base import StreamingJSONBase, TokenType
 from json_stream.iterators import ensure_file
+from json_stream.records import INVALID, iter_records, load_json_seq
 from json_stream.select_tokenizer import default_tokenizer
 
 
-def load(fp_or_iterable, persistent=False, tokenizer=default_tokenizer, **tokenizer_kwargs):
+def load(fp_or_iterable, persistent=False, tokenizer=default_tokenizer,
+         record_separator=False, **tokenizer_kwargs):
+    if record_separator:
+        tokenizer_kwargs.pop("separator", None)
+        value = load_json_seq(
+            fp_or_iterable, tokenizer,
+            separator=record_separator, **tokenizer_kwargs,
+        )
+        if value is INVALID:
+            raise ValueError('No JSON value found')
+        return value
     try:
         return next(load_many(fp_or_iterable, persistent, tokenizer, **tokenizer_kwargs))
     except StopIteration:
         raise ValueError('No JSON value found') from None
 
 
-def load_many(fp_or_iterable, persistent=False, tokenizer=default_tokenizer, **tokenizer_kwargs):
+def load_many(fp_or_iterable, persistent=False, tokenizer=default_tokenizer,
+              record_separator=False, **tokenizer_kwargs):
+    if record_separator:
+        # Records are parsed in isolation, so persistence has no extra
+        # meaning: each yielded object is fully materialized either way.
+        tokenizer_kwargs.pop("separator", None)
+        yield from iter_records(
+            fp_or_iterable, tokenizer,
+            separator=record_separator, **tokenizer_kwargs,
+        )
+        return
     fp = ensure_file(fp_or_iterable)
     token_stream = tokenizer(fp, **tokenizer_kwargs)
     for token_type, token in token_stream:

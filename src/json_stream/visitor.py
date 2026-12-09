@@ -1,5 +1,6 @@
-from json_stream.base import StreamingJSONObject, StreamingJSONList, StreamingJSONBase
+from json_stream.base import StreamingJSONBase, StreamingJSONObject, StreamingJSONList
 from json_stream.iterators import ensure_file
+from json_stream.records import iter_records
 from json_stream.select_tokenizer import default_tokenizer
 from json_stream.tokenizer import TokenType
 
@@ -20,7 +21,17 @@ def _visit(obj, visitor, path):
         visitor(obj, path)
 
 
-def visit_many(fp_or_iterator, visitor, tokenizer=default_tokenizer, **tokenizer_kwargs):
+def visit_many(fp_or_iterator, visitor, tokenizer=default_tokenizer,
+               record_separator=False, **tokenizer_kwargs):
+    if record_separator:
+        tokenizer_kwargs.pop("separator", None)
+        for obj in iter_records(
+            fp_or_iterator, tokenizer,
+            separator=record_separator, **tokenizer_kwargs,
+        ):
+            _visit(obj, visitor, ())
+            yield
+        return
     fp = ensure_file(fp_or_iterator)
     token_stream = tokenizer(fp, **tokenizer_kwargs)
     for token_type, token in token_stream:
@@ -33,8 +44,10 @@ def visit_many(fp_or_iterator, visitor, tokenizer=default_tokenizer, **tokenizer
         yield
 
 
-def visit(fp_or_iterator, visitor, tokenizer=default_tokenizer, **tokenizer_kwargs):
+def visit(fp_or_iterator, visitor, tokenizer=default_tokenizer,
+          record_separator=False, **tokenizer_kwargs):
     try:
-        next(visit_many(fp_or_iterator, visitor, tokenizer, **tokenizer_kwargs))
+        next(visit_many(fp_or_iterator, visitor, tokenizer,
+                        record_separator=record_separator, **tokenizer_kwargs))
     except StopIteration:
         raise ValueError('No JSON value found') from None
